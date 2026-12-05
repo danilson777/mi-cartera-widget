@@ -21,10 +21,11 @@ const INICIAL = {
   ],
   alertas: [],               // { id, simbolo, tipo: "hoy_baja"|"hoy_sube"|"precio_bajo"|"precio_sobre", valor }
   alertasAvisadas: {},       // id -> "AAAA-MM-DD"
+  notas: {},                // tus notas por valor (por qué compraste, objetivo…)
   movimientos: [],           // historial de lo apuntado desde notificaciones
   pendientes: [],            // notificaciones que no supe leer
 }
-const VERSION = "2026-12-05.2"
+const VERSION = "2026-12-05.3"
 // Auto-actualización: si hay URL, el script se baja la última versión él solo (cada 3 h, al abrir la app o el widget)
 const URL_ACTUALIZAR = "https://raw.githubusercontent.com/danilson777/mi-cartera-widget/main/Mi-Cartera.js"
 const REFRESCO_MIN = 15
@@ -51,6 +52,13 @@ async function cargarEstado() {
   if (Array.isArray(e)) e = { ...INICIAL, posiciones: e }          // viene de la v1
   if (!e || typeof e !== "object") e = JSON.parse(JSON.stringify(INICIAL))
   for (const k of Object.keys(INICIAL)) if (e[k] === undefined) e[k] = JSON.parse(JSON.stringify(INICIAL[k]))
+  // Precio en € de Fráncfort (más parecido a Trade Republic); el de EE. UU. queda de respaldo y para los datos clave
+  const EN_EUROS = { NVDA: "NVD.F" }
+  for (const p of e.posiciones) if (EN_EUROS[p.simbolo] && !p.simboloRespaldo) {
+    const viejo = p.simbolo; p.simboloRespaldo = viejo; p.simbolo = EN_EUROS[viejo]
+    for (const a of e.alertas || []) if (a.simbolo === viejo) a.simbolo = p.simbolo
+    if (e.notas && e.notas[viejo]) { e.notas[p.simbolo] = e.notas[viejo]; delete e.notas[viejo] }
+  }
   guardarJSON(RUTA, e)
   return e
 }
@@ -178,6 +186,7 @@ const planaManual = p => ({ t: [Date.now() - 864e5, Date.now()], c: [p.precioMan
 async function seriePos(p, rango) {
   const [r, i] = RANGOS[rango]
   try { if (p.simbolo) return await serieEUR(p.simbolo, r, i) } catch (e) {}
+  try { if (p.simboloRespaldo) return await serieEUR(p.simboloRespaldo, r, i) } catch (e) {}
   if (p.precioManual != null) return planaManual(p)
   return null
 }
@@ -502,7 +511,7 @@ async function buscar(q) {
 async function datosApp(estado) {
   await resolverSimbolos(estado)
   const favs = (estado.favoritos || []).filter(f => f.simbolo)
-  const simbolos = estado.posiciones.map(p => p.simbolo).filter(Boolean).concat(favs.map(f => f.simbolo))
+  const simbolos = estado.posiciones.map(p => p.simboloRespaldo || p.simbolo).filter(Boolean).concat(favs.map(f => f.simbolo))
   const out = { rangos: {}, sp: {}, clave: {}, noticias: {}, fecha: Date.now() }
   const tareas = []
   for (const r of Object.keys(RANGOS)) {
@@ -622,7 +631,7 @@ function appMain() {
   let rango = "1D", vista = window.VER ? { tipo: "det", k: window.VER } : { tipo: "home" }, conSP = false
 
   function guardar() {
-    const d = { favoritos: E.favoritos, modoPct: E.modoPct, efectivo: E.efectivo, interes: E.interes, posiciones: E.posiciones, alertas: E.alertas, pendientes: E.pendientes, alertasAvisadas: E.alertasAvisadas }
+    const d = { notas: E.notas, favoritos: E.favoritos, modoPct: E.modoPct, efectivo: E.efectivo, interes: E.interes, posiciones: E.posiciones, alertas: E.alertas, pendientes: E.pendientes, alertasAvisadas: E.alertasAvisadas }
     location.href = "https://guardar.cartera/?d=" + encodeURIComponent(JSON.stringify(d))
   }
   const abrir = u => { location.href = "https://abrir.cartera/?u=" + encodeURIComponent(u) }
@@ -673,7 +682,11 @@ function appMain() {
     cont.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
       <line x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}" stroke="#3a3a3c" stroke-width="1.5" stroke-dasharray="2 5"/>
       ${spPct ? `<path d="${path(spPct)}" fill="none" stroke="#8e8e93" stroke-width="1.5" stroke-dasharray="4 3"/>` : ""}
+      <defs><linearGradient id="gr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".28"/><stop offset="1" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>
+      <path d="${path(lines[0])}L${W} ${H}L0 ${H}Z" fill="url(#gr)"/>
       <path d="${path(lines[0])}" fill="none" stroke="${col}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+      <text x="${Math.max(28, Math.min(W - 28, X(lines[0].indexOf(Math.max(...lines[0])))))}" y="${Y(Math.max(...lines[0])) - 6}" fill="#8e8e93" font-size="11" text-anchor="middle">${num(s.c[lines[0].indexOf(Math.max(...lines[0]))])}</text>
+      <text x="${Math.max(28, Math.min(W - 28, X(lines[0].indexOf(Math.min(...lines[0])))))}" y="${Y(Math.min(...lines[0])) + 15}" fill="#8e8e93" font-size="11" text-anchor="middle">${num(s.c[lines[0].indexOf(Math.min(...lines[0]))])}</text>
       <line id="cur" x1="0" x2="0" y1="0" y2="${H}" stroke="#fff" stroke-width="1" opacity="0"/>
       <circle id="dot" r="5" fill="${col}" opacity="0"/></svg><div class="tip" id="tip"></div>`
     const svg = cont.querySelector("svg"), cur = cont.querySelector("#cur"), dot = cont.querySelector("#dot"), tip = cont.querySelector("#tip")
@@ -706,7 +719,7 @@ function appMain() {
     const sc = serieCartera(rango)
     const cambio = rango === "1D" ? c.hoy : (sc ? sc.c[sc.c.length - 1] - (rango === "Máx" ? c.inv : sc.c[0]) : null)
     const proximos = []
-    for (const p of E.posiciones) { const q = D.clave && D.clave[p.simbolo]; if (!q) continue
+    for (const p of E.posiciones) { const q = D.clave && (D.clave[p.simboloRespaldo] || D.clave[p.simbolo]); if (!q) continue
       if (q.earningsTimestamp && q.earningsTimestamp * 1000 > Date.now() - 864e5) proximos.push({ t: q.earningsTimestamp * 1000, txt: "Resultados de " + p.nombre })
       if (q.dividendDate && q.dividendDate * 1000 > Date.now() - 864e5) proximos.push({ t: q.dividendDate * 1000, txt: "Pago de dividendo de " + p.nombre }) }
     proximos.sort((a, b) => a.t - b.t)
@@ -770,11 +783,11 @@ function appMain() {
     const s1 = serieDe(k, "1D") || serieDe(k, "1M")
     if (!pos && !s1) { if (!vista.pedido) { vista.pedido = true; pedir("cargar", k) } return `<div class="back" id="volver">‹ Volver</div><h1>${vista.nombre || k}</h1><div class="g" style="padding:40px 0">Cargando…</div>` }
     const p = pos || { nombre: (E.favoritos || []).concat([]).find(x => x.simbolo === k)?.nombre || vista.nombre || (s1.meta && s1.meta.nombre) || k, simbolo: k, cantidad: 0, precioMedio: 0 }
-    const f = fila(p), s = serieDe(k, rango), q = (D.clave && D.clave[p.simbolo]) || {}, m = (serieDe(k, "1D") || {}).meta || {}
+    const f = fila(p), s = serieDe(k, rango), q = (D.clave && (D.clave[p.simboloRespaldo] || D.clave[p.simbolo])) || {}, m = (serieDe(k, "1D") || {}).meta || {}
     const fx = q.currency && q.currency !== "EUR" && D.fxUSD && q.currency === "USD" ? D.fxUSD : 1
     const base = rango === "1D" ? (s && s.previo) : (s && s.c[0])
     const ult = s && s.c[s.c.length - 1], dif = ult != null && base ? ult - base : null, difPct = dif != null ? dif / base * 100 : null
-    const news = (D.noticias && D.noticias[p.simbolo]) || []
+    const news = (D.noticias && (D.noticias[p.simboloRespaldo] || D.noticias[p.simbolo])) || []
     const enEur = v => v == null ? null : v / fx
     return `
       <div class="back" id="volver">‹ ${vista.desde === "buscar" ? "Buscar" : "Cartera"}</div>
@@ -815,6 +828,9 @@ function appMain() {
         <input id="aVal" inputmode="decimal" placeholder="5" style="flex:1"></div>
       <button class="btn" id="aAdd">Crear alerta</button>
       ${news.length ? `<h2>Noticias</h2>` + news.map(n => `<div class="item news" data-u="${encodeURIComponent(n.url)}"><div><div class="nm">${n.titulo}</div><div class="sub">${n.fuente || ""} · ${fecha(n.fecha)}</div></div></div>`).join("") : ""}
+      <h2>Mis notas</h2>
+      <textarea id="nota" rows="4" placeholder="Por qué lo compraste, a qué precio venderías, ideas…" style="width:100%;background:#1c1c1e;color:#fff;border:0;border-radius:12px;padding:12px;font:15px -apple-system,system-ui">${((E.notas || {})[k] || "").replace(/</g, "&lt;")}</textarea>
+      <button class="btn" id="notaG">Guardar nota</button>
       <button class="btn ${pos ? "" : "p"}" id="edit" style="margin-top:28px">${pos ? "Editar posición" : "＋ Añadir a mi cartera"}</button>
       <div class="nota">Uso educativo, no es asesoramiento financiero.</div>`
   }
@@ -828,6 +844,7 @@ function appMain() {
     enlazarTabs()
     $("#volver").onclick = () => { vista = { tipo: vista.desde || "home" }; pintar(); scrollTo(0, 0) }
     $("#sp").onclick = () => { conSP = !conSP; pintar() }
+    $("#notaG").onclick = () => { E.notas = E.notas || {}; const v = $("#nota").value.trim(); if (v) E.notas[k] = v; else delete E.notas[k]; guardar(); $("#notaG").textContent = "Guardada ✓" }
     $("#fav").onclick = () => { const s1 = serieDe(k, "1D") || {}; if (esFav(k)) E.favoritos = E.favoritos.filter(x => x.simbolo !== k)
       else E.favoritos = (E.favoritos || []).concat([{ simbolo: k, nombre: vista.nombre || (s1.meta && s1.meta.nombre) || k }]); guardar(); pintar() }
     $("#edit").onclick = () => { vista = pos ? { tipo: "editar", k } : { tipo: "editar", k: null, nuevo: { nombre: vista.nombre || k, simbolo: k } }; pintar(); scrollTo(0, 0) }
